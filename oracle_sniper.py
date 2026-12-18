@@ -258,11 +258,16 @@ def create_oci_signer():
             user=USER_OCID,
             fingerprint=FINGERPRINT,
             private_key_content=PRIVATE_KEY,
-            pass_phrase=password,
+            # The OCI SDK expects a string passphrase (or None).
+            # An unencrypted API key needs no passphrase.
+            pass_phrase=PASSPHRASE or None,
         )
 
-    except Exception:
-        fail("Could not initialize OCI signer.")
+    except Exception as error:
+        fail(
+            "Could not initialize OCI signer: "
+            f"{type(error).__name__}: {error}"
+        )
 
     return signer
 
