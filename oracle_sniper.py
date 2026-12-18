@@ -39,6 +39,7 @@ import sys
 import time
 import hashlib
 import smtplib
+import tempfile
 
 from email.message import EmailMessage
 
@@ -252,14 +253,25 @@ def create_oci_signer():
 
     log("Private key fingerprint verified.")
 
+    # OCI Python SDK Signer expects a key-file location. The GitHub
+    # secret contains the PEM contents, so write them briefly to a
+    # permission-restricted temporary file and remove it after loading.
+    key_path = None
     try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", prefix="oci_api_key_",
+            suffix=".pem", delete=False
+        ) as key_file:
+            os.chmod(key_file.name, 0o600)
+            key_file.write(PRIVATE_KEY)
+            key_file.flush()
+            key_path = key_file.name
+
         signer = oci.signer.Signer(
             tenancy=TENANCY,
             user=USER_OCID,
             fingerprint=FINGERPRINT,
-            private_key_content=PRIVATE_KEY,
-            # The OCI SDK expects a string passphrase (or None).
-            # An unencrypted API key needs no passphrase.
+            private_key_file_location=key_path,
             pass_phrase=PASSPHRASE or None,
         )
 
@@ -268,6 +280,12 @@ def create_oci_signer():
             "Could not initialize OCI signer: "
             f"{type(error).__name__}: {error}"
         )
+    finally:
+        if key_path:
+            try:
+                os.remove(key_path)
+            except OSError:
+                log("WARNING: Could not remove temporary OCI key file.")
 
     return signer
 
