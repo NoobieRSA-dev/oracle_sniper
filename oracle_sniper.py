@@ -206,7 +206,7 @@ if (
 # PRIVATE KEY VALIDATION AND OCI SIGNER
 # ============================================================
 
-def create_oci_signer():
+def verify_private_key():
 
     log("Validating OCI private key...")
 
@@ -253,41 +253,7 @@ def create_oci_signer():
 
     log("Private key fingerprint verified.")
 
-    # OCI Python SDK Signer expects a key-file location. The GitHub
-    # secret contains the PEM contents, so write them briefly to a
-    # permission-restricted temporary file and remove it after loading.
-    key_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", prefix="oci_api_key_",
-            suffix=".pem", delete=False
-        ) as key_file:
-            os.chmod(key_file.name, 0o600)
-            key_file.write(PRIVATE_KEY)
-            key_file.flush()
-            key_path = key_file.name
-
-        signer = oci.signer.Signer(
-            tenancy=TENANCY,
-            user=USER_OCID,
-            fingerprint=FINGERPRINT,
-            private_key_file_location=key_path,
-            pass_phrase=PASSPHRASE or None,
-        )
-
-    except Exception as error:
-        fail(
-            "Could not initialize OCI signer: "
-            f"{type(error).__name__}: {error}"
-        )
-    finally:
-        if key_path:
-            try:
-                os.remove(key_path)
-            except OSError:
-                log("WARNING: Could not remove temporary OCI key file.")
-
-    return signer
+    return private_key_obj
 
 
 # ============================================================
@@ -296,26 +262,30 @@ def create_oci_signer():
 
 def create_clients():
 
-    signer = create_oci_signer()
+    verify_private_key()
 
+    # Full config dict with the PEM passed as key_content. This is what
+    # the SDK's validate_config expects; a bare {"region": ...} dict plus
+    # a custom signer raises InvalidConfig.
     config = {
+        "user": USER_OCID,
+        "tenancy": TENANCY,
+        "fingerprint": FINGERPRINT,
+        "key_content": PRIVATE_KEY,
         "region": REGION,
     }
 
-    identity = oci.identity.IdentityClient(
-        config,
-        signer=signer,
-    )
+    if PASSPHRASE:
+        config["pass_phrase"] = PASSPHRASE
 
-    compute = oci.core.ComputeClient(
-        config,
-        signer=signer,
-    )
+    try:
+        oci.config.validate_config(config)
+    except oci.exceptions.InvalidConfig as error:
+        fail(f"Invalid OCI configuration: {error}")
 
-    network = oci.core.VirtualNetworkClient(
-        config,
-        signer=signer,
-    )
+    identity = oci.identity.IdentityClient(config)
+    compute = oci.core.ComputeClient(config)
+    network = oci.core.VirtualNetworkClient(config)
 
     return identity, compute, network
 
@@ -878,11 +848,10 @@ def main():
             f"{error.message}.{hint}"
         )
 
-    except oci.exceptions.InvalidConfig:
+    except oci.exceptions.InvalidConfig as error:
 
         fail(
-            "Invalid OCI configuration. "
-            "Check your credentials and region."
+            f"Invalid OCI configuration: {error}"
         )
 
     except KeyboardInterrupt:
